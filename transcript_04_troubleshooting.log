@@ -1,0 +1,116 @@
+
+=============== ДІАГНОСТИКА DNS: симптом, який легко сплутати з несправністю NAT ===============
+
+>>> перевірка за IP-адресою
+2 packets transmitted, 2 received, 0% packet loss, time 1058ms
+rtt min/avg/max/mdev = 18.612/18.652/18.693/0.040 ms
+
+>>> перевірка за доменним іменем
+ping: google.com: Temporary failure in name resolution
+
+>>> що DHCP-сервер ВІДДАЄ клієнту
+option domain-name-servers 192.168.252.1, 8.8.8.8;
+>>> опція, яку клієнт реально ОТРИМАВ (lease-файл)
+  option domain-name-servers 192.168.252.1,8.8.8.8;
+>>> резолвер, який ефективно бачить PC2
+nameserver 127.0.0.53
+options edns0 trust-ad
+search .
+
+Причина НЕ в тому, що DHCP не віддає DNS — він віддає.
+Клієнт у namespace успадковує /etc/resolv.conf хоста, який є symlink
+на stub-resolv.conf з адресою 127.0.0.53 (systemd-resolved),
+а цей loopback-сервіс із namespace недосяжний.
+
+=============== ВИПРАВЛЕННЯ DNS ===============
+
+nameserver 8.8.8.8
+(bind-mount /etc/netns/pc2 діє з моменту запуску процесу в namespace)
+2 packets transmitted, 2 received, 0% packet loss, time 1067ms
+rtt min/avg/max/mdev = 34.371/34.600/34.829/0.229 ms
+
+=============== ЧЕК-ЛИСТ 1. Локальний зв'язок PC1 <-> PC2 і протокол ARP ===============
+
+>>> PC2 -> PC1
+2 packets transmitted, 2 received, 0% packet loss, time 1081ms
+rtt min/avg/max/mdev = 0.083/0.129/0.176/0.046 ms
+>>> PC1 -> PC2
+2 packets transmitted, 2 received, 0% packet loss, time 1057ms
+rtt min/avg/max/mdev = 0.048/0.057/0.066/0.009 ms
+
+--- ARP у захопленні ---
+    1 0.000000000 92:11:6d:82:37:a5 → Broadcast    ARP 42 Who has 10.0.0.1? Tell 10.0.0.10
+    2 0.000069751 fe:6b:e4:e4:a0:d0 → 92:11:6d:82:37:a5 ARP 42 10.0.0.1 is at fe:6b:e4:e4:a0:d0
+   11 5.221979955 fe:6b:e4:e4:a0:d0 → 92:11:6d:82:37:a5 ARP 42 Who has 10.0.0.10? Tell 10.0.0.1
+   12 5.222101248 92:11:6d:82:37:a5 → fe:6b:e4:e4:a0:d0 ARP 42 10.0.0.10 is at 92:11:6d:82:37:a5
+
+=============== ЧЕК-ЛИСТ 2. Доступ PC1 до Інтернету ===============
+
+2 packets transmitted, 2 received, 0% packet loss, time 1009ms
+rtt min/avg/max/mdev = 34.500/34.531/34.563/0.031 ms
+
+=============== ЧЕК-ЛИСТ 3. Таблиці маршрутизації ===============
+
+--- PC1: шлюз має бути маршрутизатор мережі ---
+Kernel IP routing table
+Destination     Gateway         Genmask         Flags Metric Ref    Use Iface
+0.0.0.0         192.168.252.1   0.0.0.0         UG    100    0        0 enp0s1
+10.0.0.0        0.0.0.0         255.0.0.0       U     0      0        0 br0
+192.168.252.0   0.0.0.0         255.255.255.0   U     100    0        0 enp0s1
+192.168.252.1   0.0.0.0         255.255.255.255 UH    100    0        0 enp0s1
+
+--- PC2: шлюз має бути PC1 (10.0.0.1) ---
+Kernel IP routing table
+Destination     Gateway         Genmask         Flags Metric Ref    Use Iface
+0.0.0.0         10.0.0.1        0.0.0.0         UG    0      0        0 veth-a1
+10.0.0.0        0.0.0.0         255.0.0.0       U     0      0        0 veth-a1
+
+--- PC3 ---
+0.0.0.0         10.0.0.1        0.0.0.0         UG    0      0        0 veth-b1
+10.0.0.0        0.0.0.0         255.0.0.0       U     0      0        0 veth-b1
+
+=============== ЧЕК-ЛИСТ 4. Конфігурація DHCP-сервера на PC1 ===============
+
+default-lease-time 600;
+max-lease-time 7200;
+option subnet-mask 255.0.0.0;
+option broadcast-address 10.255.255.255;
+option routers 10.0.0.1;
+option domain-name-servers 192.168.252.1, 8.8.8.8;
+option domain-name "mydomain.example";
+subnet 10.0.0.0 netmask 255.0.0.0 {
+range 10.0.0.10 10.0.0.20;
+}
+
+=============== ЧЕК-ЛИСТ 5. Стан DHCP-сервера ===============
+
+dhcpd працює, PID 47601
+UNCONN 0      0                               0.0.0.0:67        0.0.0.0:*    users:(("dhcpd",pid=47601,fd=8))           
+--- видані оренди ---
+lease 10.0.0.10 {
+lease 10.0.0.11 {
+
+=============== ЧЕК-ЛИСТ 6. Правила NAT на PC1 ===============
+
+--- активний бекенд (nf_tables) ---
+Chain POSTROUTING (policy ACCEPT 30 packets, 2061 bytes)
+ pkts bytes target     prot opt in     out     source               destination         
+   11   787 MASQUERADE  0    --  *      enp0s1  10.0.0.0/8           0.0.0.0/0           
+--- legacy-бекенд (має бути порожній) ---
+target     prot opt source               destination         
+--- авторитетний знімок через nft ---
+		ip saddr 10.0.0.0/8 oifname "enp0s1" counter packets 11 bytes 787 masquerade
+
+маршрутизація: net.ipv4.ip_forward = 1
+
+=============== ЧЕК-ЛИСТ 7. Зв'язок PC2 з DNS-сервером ===============
+
+2 packets transmitted, 1 received, 50% packet loss, time 1070ms
+rtt min/avg/max/mdev = 18.418/18.418/18.418/0.000 ms
+
+140.82.121.4    github.com
+
+=============== ЧЕК-ЛИСТ 8. Примусове отримання адреси клієнтом ===============
+
+для клієнта зі статичним налаштуванням: sudo dhclient <інтерфейс>
+veth-a1@if7      UP             10.0.0.10/8 fe80::9011:6dff:fe82:37a5/64 

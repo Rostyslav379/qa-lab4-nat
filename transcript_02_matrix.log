@@ -1,0 +1,72 @@
+
+=============== СЕРЕДОВИЩЕ ===============
+
+ядро            : 6.8.0-147-generic
+iptables        : iptables v1.8.10 (nf_tables)
+rp_filter (all) : 2
+FORWARD policy  : policy ACCEPT
+conntrack max   : 65536
+
+=============== МАТРИЦЯ: два бінарні фактори, чотири стани ===============
+
+
+-------- M1: ip_forward=0, правило NAT: no --------
+аплінк PC1              : OK
+ping PC2 -> 8.8.8.8     : 100% packet loss, код 1
+ForwDatagrams (дельта)  : 0
+InAddrErrors  (дельта)  : 3
+лічильник MASQUERADE    : 
+пакетів на enp0s1       : 0
+src на enp0s1           : 
+запис conntrack         : (відсутній)
+
+-------- M2: ip_forward=1, правило NAT: no --------
+аплінк PC1              : OK
+ping PC2 -> 8.8.8.8     : 100% packet loss, код 1
+ForwDatagrams (дельта)  : 3
+InAddrErrors  (дельта)  : 0
+лічильник MASQUERADE    : 
+пакетів на enp0s1       : 3
+src на enp0s1           : 10.0.0.10 
+запис conntrack         : (відсутній)
+
+-------- M3: ip_forward=0, правило NAT: yes --------
+аплінк PC1              : OK
+ping PC2 -> 8.8.8.8     : 100% packet loss, код 1
+ForwDatagrams (дельта)  : 0
+InAddrErrors  (дельта)  : 3
+лічильник MASQUERADE    : 0
+пакетів на enp0s1       : 0
+src на enp0s1           : 
+запис conntrack         : (відсутній)
+
+-------- M4: ip_forward=1, правило NAT: yes --------
+аплінк PC1              : OK
+ping PC2 -> 8.8.8.8     : 0% packet loss, код 0
+ForwDatagrams (дельта)  : 6
+InAddrErrors  (дельта)  : 0
+лічильник MASQUERADE    : 1
+пакетів на enp0s1       : 6
+src на enp0s1           : 192.168.252.8 
+запис conntrack         : icmp     1 29 src=10.0.0.10 dst=8.8.8.8 type=8 code=0 id=48120 src=8.8.8.8 dst=192.168.252.8 type=0 code=0 id=48120 mark=0 use=1
+
+=============== ЛОКАЛІЗАЦІЯ ВІДМОВИ ПРИ ip_forward=0 ===============
+
+> ip route get 8.8.8.8 from 10.0.0.10 iif br0
+RTNETLINK answers: No route to host
+
+> те саме при ip_forward=1
+8.8.8.8 from 10.0.0.10 via 192.168.252.1 dev enp0s1 
+    cache iif br0 
+
+=============== ПОІНТЕРФЕЙСНІ ЗНАЧЕННЯ forwarding ===============
+
+net.ipv4.ip_forward = 1
+net.ipv4.conf.all.forwarding = 1
+net.ipv4.conf.br0.forwarding = 1
+net.ipv4.conf.enp0s1.forwarding = 1
+
+=============== ВІДНОВЛЕННЯ РОБОЧОЇ КОНФІГУРАЦІЇ ===============
+
+# Warning: iptables-legacy tables present, use iptables-legacy to see them
+MASQUERADE  0    --  10.0.0.0/8           0.0.0.0/0           
